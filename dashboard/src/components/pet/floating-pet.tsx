@@ -7,8 +7,8 @@ import { usePet } from "@/hooks/use-pet"
 import { Live2DCore, type Live2DCoreRef } from "./live2d-core"
 import { cn } from "@/lib/utils"
 
-const PET_WIDTH = 220
-const PET_HEIGHT = 280
+const PET_WIDTH = 340
+const PET_HEIGHT = 440
 const IDLE_BEFORE_WANDER_MS = 5000
 const WANDER_PAUSE_MS = 3000
 const DRAG_THRESHOLD = 6
@@ -205,6 +205,7 @@ export function FloatingPet() {
         height: PET_HEIGHT,
         x,
         y,
+        WebkitTapHighlightColor: "transparent",
       }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}

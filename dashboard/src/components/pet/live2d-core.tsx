@@ -107,6 +107,8 @@ export const Live2DCore = memo(forwardRef<Live2DCoreRef, Live2DCoreProps>(
       canvas.width = width
       canvas.height = height
       canvas.className = "block w-full h-full"
+      canvas.style.background = "transparent"
+      canvas.style.touchAction = "none"
       container.appendChild(canvas)
 
       let cancelled = false
