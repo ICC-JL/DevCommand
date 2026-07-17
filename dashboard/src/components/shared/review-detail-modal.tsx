@@ -1,0 +1,222 @@
+import { useState } from "react"
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+} from "@/components/ui/dialog"
+import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
+import { AlertCircle, CheckCircle2, Info, Copy, Trash2, Bot, ChevronDown, ChevronUp } from "lucide-react"
+import { toast } from "sonner"
+import type { ReviewRecord } from "@/lib/review-api"
+import { cn } from "@/lib/utils"
+
+interface ReviewDetailModalProps {
+  review: ReviewRecord | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onDelete?: (id: number) => void
+}
+
+const PREVIEW_COUNT = 2
+
+function SeveritySection({
+  title,
+  count,
+  icon: Icon,
+  colorClass,
+  borderClass,
+  bgClass,
+  items,
+}: {
+  title: string
+  count: number
+  icon: typeof AlertCircle
+  colorClass: string
+  borderClass: string
+  bgClass: string
+  items: string[]
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const hasMore = items.length > PREVIEW_COUNT
+  const visible = expanded ? items : items.slice(0, PREVIEW_COUNT)
+  const remaining = items.length - PREVIEW_COUNT
+
+  return (
+    <div className={cn("flex flex-col gap-2 rounded-lg border p-4", borderClass, bgClass)}>
+      <div className={cn("flex items-center gap-2 font-medium", colorClass)}>
+        <Icon className="size-4" />
+        {title} ({count})
+      </div>
+      <ul className="ml-5 list-disc text-sm leading-relaxed text-foreground">
+        {visible.map((c, i) => (
+          <li key={i} className="mb-1.5 last:mb-0">
+            {c}
+          </li>
+        ))}
+      </ul>
+      {hasMore && (
+        <button
+          onClick={() => setExpanded((v) => !v)}
+          className={cn(
+            "flex items-center gap-1 self-start text-xs font-medium transition-colors hover:underline",
+            colorClass
+          )}
+        >
+          {expanded ? (
+            <>
+              <ChevronUp className="size-3" /> Show less
+            </>
+          ) : (
+            <>
+              <ChevronDown className="size-3" /> Show more ({remaining} remaining)
+            </>
+          )}
+        </button>
+      )}
+    </div>
+  )
+}
+
+export function ReviewDetailModal({ review, open, onOpenChange, onDelete }: ReviewDetailModalProps) {
+  if (!review) return null
+
+  const critical = safeParse(review.critical)
+  const major = safeParse(review.major)
+  const minor = safeParse(review.minor)
+
+  const handleCopy = () => {
+    const text = [
+      `PR: #${review.pr_number} · ${review.pr_title}`,
+      `Repo: ${review.repo_name}`,
+      `Provider: ${review.provider}`,
+      `Prompt: ${review.prompt_label}`,
+      `Summary: ${review.result_summary}`,
+      critical.length > 0 ? `Critical: ${critical.join("; ")}` : "",
+      major.length > 0 ? `Major: ${major.join("; ")}` : "",
+      minor.length > 0 ? `Suggestions: ${minor.join("; ")}` : "",
+      `Tokens: ${review.tokens_used}`,
+    ].filter(Boolean).join("\n")
+    navigator.clipboard.writeText(text)
+    toast.success("Review copied to clipboard")
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] max-w-7xl overflow-auto">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2 font-heading text-lg">
+            <Bot className="size-5 text-primary" />
+            AI Review Result
+          </DialogTitle>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-4">
+          {/* Meta bar */}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <Badge variant="outline">#{review.pr_number}</Badge>
+            <span>{review.repo_name}</span>
+            <span>·</span>
+            <span>{review.provider}</span>
+            <span>·</span>
+            <span>{review.prompt_label}</span>
+            {review.tokens_used ? (
+              <>
+                <span>·</span>
+                <Badge variant="secondary">~{review.tokens_used} tokens</Badge>
+              </>
+            ) : null}
+          </div>
+
+          {/* Title */}
+          <p className="text-base font-medium text-foreground">{review.pr_title}</p>
+
+          {/* Summary */}
+          <div className="rounded-lg border border-border bg-muted/30 p-4">
+            <p className="text-sm leading-relaxed text-foreground">{review.result_summary}</p>
+          </div>
+
+          {/* Severity sections — Critical + Major side-by-side, Minor full-width */}
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {critical.length > 0 && (
+              <SeveritySection
+                title="Critical Issues"
+                count={critical.length}
+                icon={AlertCircle}
+                colorClass="text-rose"
+                borderClass="border-rose/20"
+                bgClass="bg-rose/10"
+                items={critical}
+              />
+            )}
+
+            {major.length > 0 && (
+              <SeveritySection
+                title="Major Issues"
+                count={major.length}
+                icon={Info}
+                colorClass="text-amber"
+                borderClass="border-amber/20"
+                bgClass="bg-amber/10"
+                items={major}
+              />
+            )}
+          </div>
+
+          {minor.length > 0 && (
+            <SeveritySection
+              title="Suggestions"
+              count={minor.length}
+              icon={CheckCircle2}
+              colorClass="text-moss"
+              borderClass="border-moss/20"
+              bgClass="bg-moss/10"
+              items={minor}
+            />
+          )}
+
+          {critical.length === 0 && major.length === 0 && minor.length === 0 && (
+            <div className="flex items-center gap-2 rounded-lg border border-emerald/20 bg-emerald/10 p-4 text-sm text-emerald">
+              <CheckCircle2 className="size-4" />
+              No issues found — code looks good!
+            </div>
+          )}
+        </div>
+
+        <DialogFooter className="flex flex-row justify-between gap-2">
+          <Button variant="outline" size="sm" className="gap-2" onClick={handleCopy}>
+            <Copy className="size-4" />
+            Copy
+          </Button>
+          {onDelete && (
+            <Button
+              variant="destructive"
+              size="sm"
+              className="gap-2"
+              onClick={() => {
+                onDelete(review.id)
+                onOpenChange(false)
+              }}
+            >
+              <Trash2 className="size-4" />
+              Delete
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function safeParse(value: string | null): string[] {
+  if (!value) return []
+  try {
+    const parsed = JSON.parse(value)
+    if (Array.isArray(parsed)) return parsed.filter((x) => typeof x === "string")
+    return []
+  } catch {
+    return value ? [value] : []
+  }
+}
