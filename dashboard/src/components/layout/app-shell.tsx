@@ -5,6 +5,7 @@ import { Sidebar } from "./sidebar"
 import { TopBar } from "./top-bar"
 import { GlobalSearch } from "./global-search"
 import { AmbientCharacter } from "@/components/animations/ambient-character"
+import { FloatingPet } from "@/components/pet/floating-pet"
 import { useKeyboardShortcuts } from "@/hooks/use-keyboard-shortcuts"
 import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -46,6 +47,7 @@ export function AppShell() {
             </div>
           </main>
         </div>
+        <FloatingPet />
         <GlobalSearch open={searchOpen} onOpenChange={setSearchOpen} />
         <Toaster position="bottom-right" />
       </div>

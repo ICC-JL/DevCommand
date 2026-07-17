@@ -195,7 +195,7 @@ export function DashboardHub() {
               <CardTitle className="font-heading text-lg">Recent Activity</CardTitle>
               <span className="text-xs text-muted-foreground">Latest events across all integrations</span>
             </div>
-            <Button variant="ghost" size="xs" render={<Link to="/settings" />}>
+            <Button variant="ghost" size="xs" render={<Link to="/settings" />} nativeButton={false}>
               View all
             </Button>
           </CardHeader>
@@ -242,6 +242,7 @@ export function DashboardHub() {
                 variant="outline"
                 className="justify-start gap-2 border-border/60 bg-gradient-to-r from-secondary/40 to-secondary/20 transition-all duration-200 hover:translate-x-0.5 hover:from-secondary/60 hover:to-secondary/30 hover:shadow-sm"
                 render={<Link to="/prs" />}
+                nativeButton={false}
               >
                 <GitPullRequest className="size-4" />
                 Go to Pull Requests
@@ -250,6 +251,7 @@ export function DashboardHub() {
                 variant="outline"
                 className="justify-start gap-2 border-border/60 bg-gradient-to-r from-secondary/40 to-secondary/20 transition-all duration-200 hover:translate-x-0.5 hover:from-secondary/60 hover:to-secondary/30 hover:shadow-sm"
                 render={<Link to="/cases" />}
+                nativeButton={false}
               >
                 <Briefcase className="size-4" />
                 Go to Cases
@@ -258,6 +260,7 @@ export function DashboardHub() {
                 variant="outline"
                 className="justify-start gap-2 border-border/60 bg-gradient-to-r from-secondary/40 to-secondary/20 transition-all duration-200 hover:translate-x-0.5 hover:from-secondary/60 hover:to-secondary/30 hover:shadow-sm"
                 render={<Link to="/matrix" />}
+                nativeButton={false}
               >
                 <RefreshCw className="size-4" />
                 Go to Client Matrix
@@ -266,6 +269,7 @@ export function DashboardHub() {
                 variant="outline"
                 className="justify-start gap-2 border-border/60 bg-gradient-to-r from-secondary/40 to-secondary/20 transition-all duration-200 hover:translate-x-0.5 hover:from-secondary/60 hover:to-secondary/30 hover:shadow-sm"
                 render={<Link to="/ai-review" />}
+                nativeButton={false}
               >
                 <Zap className="size-4" />
                 Run AI Review
