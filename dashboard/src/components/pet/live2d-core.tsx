@@ -108,7 +108,14 @@ export const Live2DCore = memo(forwardRef<Live2DCoreRef, Live2DCoreProps>(
       canvas.height = height
       canvas.className = "block w-full h-full"
       canvas.style.background = "transparent"
+      canvas.style.backgroundColor = "transparent"
       canvas.style.touchAction = "none"
+      canvas.style.outline = "none"
+      canvas.style.border = "none"
+      canvas.style.userSelect = "none"
+      ;(canvas.style as unknown as Record<string, string>).webkitTapHighlightColor = "transparent"
+      canvas.style.pointerEvents = "none"
+      canvas.style.transform = "translateZ(0)"
       container.appendChild(canvas)
 
       let cancelled = false
@@ -146,6 +153,7 @@ export const Live2DCore = memo(forwardRef<Live2DCoreRef, Live2DCoreProps>(
           app = new PIXI.Application({
             view: canvas,
             backgroundAlpha: 0,
+            backgroundColor: 0x000000,
             width,
             height,
             resolution: 1,
@@ -243,6 +251,7 @@ export const Live2DCore = memo(forwardRef<Live2DCoreRef, Live2DCoreProps>(
       <div
         ref={containerRef}
         className={cn("block", className)}
+        style={{ isolation: "isolate" }}
       />
     )
   }

@@ -4,7 +4,7 @@ import { useRef, useEffect, useCallback, useState } from "react"
 import { useLocation } from "react-router-dom"
 import { motion, useMotionValue, animate } from "framer-motion"
 import { usePet } from "@/hooks/use-pet"
-import { Live2DCore, type Live2DCoreRef } from "./live2d-core"
+import { Live2DCore, type Live2DCoreRef, type EmotionType } from "./live2d-core"
 import { cn } from "@/lib/utils"
 
 const PET_WIDTH = 340
@@ -12,6 +12,8 @@ const PET_HEIGHT = 440
 const IDLE_BEFORE_WANDER_MS = 5000
 const WANDER_PAUSE_MS = 3000
 const DRAG_THRESHOLD = 6
+
+const EMOTION_CYCLE: EmotionType[] = ["happy", "surprised", "sad"]
 
 function clampToViewport(x: number, y: number) {
   const vw = typeof window !== "undefined" ? window.innerWidth : 1920
@@ -53,6 +55,11 @@ export function FloatingPet() {
   const coreRef = useRef<Live2DCoreRef>(null)
   const [modelReady, setModelReady] = useState(false)
   const [modelError, setModelError] = useState<Error | null>(null)
+  const handleLoad = useCallback(() => setModelReady(true), [])
+  const handleError = useCallback((err: Error) => {
+    console.error("[FloatingPet] Live2D load error:", err)
+    setModelError(err)
+  }, [])
 
   const safe = getSafePosition(pet.x, pet.y)
   const x = useMotionValue(safe.x)
@@ -68,6 +75,7 @@ export function FloatingPet() {
   })
 
   const wanderAnimRef = useRef<{ stop: () => void } | null>(null)
+  const emotionIndexRef = useRef(0)
   const timersRef = useRef<{
     idle: ReturnType<typeof setTimeout> | null
     wanderPause: ReturnType<typeof setTimeout> | null
@@ -138,6 +146,7 @@ export function FloatingPet() {
 
   const handlePointerDown = useCallback(
     (e: React.PointerEvent) => {
+      e.preventDefault()
       stopWander()
       if (timersRef.current.idle) clearTimeout(timersRef.current.idle)
       if (timersRef.current.wanderPause) clearTimeout(timersRef.current.wanderPause)
@@ -186,8 +195,10 @@ export function FloatingPet() {
       setPet({ x: finalX, y: finalY })
 
       if (!dragState.current.moved) {
+        const emotion = EMOTION_CYCLE[emotionIndexRef.current % EMOTION_CYCLE.length]
+        emotionIndexRef.current += 1
         coreRef.current?.playTap()
-        coreRef.current?.setEmotion("happy", 2000)
+        coreRef.current?.setEmotion(emotion, 2000)
       }
 
       scheduleWander()
@@ -199,29 +210,31 @@ export function FloatingPet() {
 
   return (
     <motion.div
-      className={cn("fixed top-0 left-0 z-40 select-none")}
+      className={cn("fixed top-0 left-0 z-40 select-none outline-none")}
       style={{
         width: PET_WIDTH,
         height: PET_HEIGHT,
         x,
         y,
         WebkitTapHighlightColor: "transparent",
+        outline: "none",
+        touchAction: "none",
+        pointerEvents: "auto",
+        isolation: "isolate",
+        backfaceVisibility: "hidden",
       }}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
     >
-      <div className="relative h-full w-full cursor-grab active:cursor-grabbing">
+      <div className="relative h-full w-full cursor-grab active:cursor-grabbing pointer-events-auto">
         <Live2DCore
           ref={coreRef}
           width={PET_WIDTH}
           height={PET_HEIGHT}
           className="h-full w-full"
-          onLoad={() => setModelReady(true)}
-          onError={(err) => {
-            console.error("[FloatingPet] Live2D load error:", err)
-            setModelError(err)
-          }}
+          onLoad={handleLoad}
+          onError={handleError}
         />
         {!modelReady && !modelError && (
           <div className="absolute inset-0 flex items-center justify-center">
