@@ -1,8 +1,13 @@
+using System.ComponentModel.DataAnnotations.Schema;
+
 namespace DevCommand.Api.Data;
 
+[Table("ReviewHistory")]
 public class ReviewHistory
 {
     public int Id { get; set; }
+    public string UserId { get; set; } = "";
+    public string ReviewedBy { get; set; } = "";
     public int PrNumber { get; set; }
     public string RepoName { get; set; } = "";
     public string PrTitle { get; set; } = "";

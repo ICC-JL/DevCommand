@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/table"
 import { Badge } from "@/components/ui/badge"
 import { toast } from "sonner"
+import { errorMessage } from "@/lib/utils"
 import {
   getAllRepoRules,
   createRepoRule,
@@ -38,14 +39,15 @@ export function RepoRulesSettings() {
     try {
       const data = await getAllRepoRules()
       setRules(data)
-    } catch (err: any) {
-      toast.error("Failed to load repo rules: " + err.message)
+    } catch (err: unknown) {
+      toast.error("Failed to load repo rules: " + errorMessage(err))
     } finally {
       setLoading(false)
     }
   }, [])
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     load()
   }, [load])
 
@@ -89,8 +91,8 @@ export function RepoRulesSettings() {
       }
       resetForm()
       load()
-    } catch (err: any) {
-      toast.error("Save failed: " + err.message)
+    } catch (err: unknown) {
+      toast.error("Save failed: " + errorMessage(err))
     }
   }
 
@@ -100,8 +102,8 @@ export function RepoRulesSettings() {
       await deleteRepoRule(id)
       toast.success("Rule deleted")
       load()
-    } catch (err: any) {
-      toast.error("Delete failed: " + err.message)
+    } catch (err: unknown) {
+      toast.error("Delete failed: " + errorMessage(err))
     }
   }
 

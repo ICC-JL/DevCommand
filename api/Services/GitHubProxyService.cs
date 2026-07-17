@@ -7,55 +7,65 @@ namespace DevCommand.Api.Services;
 public class GitHubProxyService
 {
     private readonly HttpClient _httpClient;
-    private readonly SettingsService _settingsService;
+    private readonly UserIntegrationsService _integrations;
+    private readonly GlobalSettingsService _globalSettings;
+    private readonly ICurrentUserService _current;
     private readonly ILogger<GitHubProxyService> _logger;
 
-    public GitHubProxyService(HttpClient httpClient, SettingsService settingsService, ILogger<GitHubProxyService> logger)
+    public GitHubProxyService(
+        HttpClient httpClient,
+        UserIntegrationsService integrations,
+        GlobalSettingsService globalSettings,
+        ICurrentUserService current,
+        ILogger<GitHubProxyService> logger)
     {
         _httpClient = httpClient;
-        _settingsService = settingsService;
+        _integrations = integrations;
+        _globalSettings = globalSettings;
+        _current = current;
         _logger = logger;
+        _httpClient.BaseAddress = new Uri("https://api.github.com/");
+        _httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("DevCommand/1.0");
     }
 
-    private async Task<HttpClient> GetAuthenticatedClientAsync()
-    {
-        var settings = await _settingsService.GetAsync();
-        var pat = settings?.GithubPat;
+    private record GitHubContext(string Pat, string AccountType, string? Org);
 
-        if (string.IsNullOrWhiteSpace(pat))
+    private async Task<GitHubContext> GetContextAsync()
+    {
+        if (_current.IsInRole("Viewer"))
         {
-            throw new InvalidOperationException("GitHub PAT is not configured.");
+            var global = await _globalSettings.GetAsync()
+                ?? throw new InvalidOperationException("Global settings are not configured.");
+            if (string.IsNullOrWhiteSpace(global.ViewerGitHubPat))
+                throw new InvalidOperationException("No shared GitHub PAT is configured for Viewers.");
+            return new GitHubContext(global.ViewerGitHubPat, global.ViewerGitHubAccountType, global.ViewerGitHubOrg);
         }
 
-        var client = new HttpClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", pat);
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("DevCommand/1.0");
-        client.BaseAddress = new Uri("https://api.github.com/");
-        return client;
+        var integration = await _integrations.GetOrCreateForCurrentUserAsync();
+        if (string.IsNullOrWhiteSpace(integration.GitHubPat))
+            throw new InvalidOperationException("GitHub PAT is not configured. Add it in Settings → Integrations.");
+        return new GitHubContext(integration.GitHubPat, integration.GitHubAccountType, integration.GitHubOrg);
+    }
+
+    private HttpRequestMessage CreateRequest(HttpMethod method, string url, string pat)
+    {
+        var req = new HttpRequestMessage(method, url);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pat);
+        return req;
     }
 
     public async Task<List<GitHubRepo>> GetReposAsync()
     {
-        var settings = await _settingsService.GetAsync();
-        var accountType = settings?.GithubAccountType ?? "personal";
-        var org = settings?.GithubOrg;
-
-        using var client = await GetAuthenticatedClientAsync();
-        string? url;
-
-        if (accountType == "organization" && !string.IsNullOrWhiteSpace(org))
-        {
-            url = $"orgs/{Uri.EscapeDataString(org)}/repos?per_page=100&sort=updated&direction=desc";
-        }
-        else
-        {
-            url = "user/repos?per_page=100&sort=updated&direction=desc&affiliation=owner,collaborator,organization_member";
-        }
+        var ctx = await GetContextAsync();
+        string? url = ctx.AccountType == "organization" && !string.IsNullOrWhiteSpace(ctx.Org)
+            ? $"orgs/{Uri.EscapeDataString(ctx.Org)}/repos?per_page=100&sort=updated&direction=desc"
+            : "user/repos?per_page=100&sort=updated&direction=desc&affiliation=owner,collaborator,organization_member";
 
         var repos = new List<GitHubRepo>();
         while (!string.IsNullOrEmpty(url))
         {
-            var response = await client.GetAsync(url);
+            using var req = CreateRequest(HttpMethod.Get, url, ctx.Pat);
+            using var response = await _httpClient.SendAsync(req);
             await EnsureSuccessOrThrowAsync(response, "repos");
 
             var content = await response.Content.ReadAsStringAsync();
@@ -63,9 +73,7 @@ public class GitHubProxyService
             if (pageRepos != null)
             {
                 repos.AddRange(
-                    pageRepos
-                        .Where(r => r.Permissions?.Admin == true)
-                        .Select(r => new GitHubRepo(r.Name, r.Owner.Login, true))
+                    pageRepos.Select(r => new GitHubRepo(r.Name, r.Owner.Login, r.Permissions?.Admin ?? false))
                 );
             }
 
@@ -77,13 +85,14 @@ public class GitHubProxyService
 
     public async Task<List<GitHubPullRequest>> GetPullRequestsAsync(string owner, string repo)
     {
-        using var client = await GetAuthenticatedClientAsync();
+        var ctx = await GetContextAsync();
         string? url = $"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls?state=open&per_page=100";
 
         var prs = new List<GitHubPullRequest>();
         while (!string.IsNullOrEmpty(url))
         {
-            var response = await client.GetAsync(url);
+            using var req = CreateRequest(HttpMethod.Get, url, ctx.Pat);
+            using var response = await _httpClient.SendAsync(req);
             await EnsureSuccessOrThrowAsync(response, $"pulls for {owner}/{repo}");
 
             var content = await response.Content.ReadAsStringAsync();
@@ -101,13 +110,14 @@ public class GitHubProxyService
 
     public async Task<List<GitHubPullRequest>> GetMergedPullRequestsAsync(string owner, string repo)
     {
-        using var client = await GetAuthenticatedClientAsync();
+        var ctx = await GetContextAsync();
         string? url = $"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls?state=closed&per_page=100";
 
         var prs = new List<GitHubPullRequest>();
         while (!string.IsNullOrEmpty(url))
         {
-            var response = await client.GetAsync(url);
+            using var req = CreateRequest(HttpMethod.Get, url, ctx.Pat);
+            using var response = await _httpClient.SendAsync(req);
             await EnsureSuccessOrThrowAsync(response, $"merged pulls for {owner}/{repo}");
 
             var content = await response.Content.ReadAsStringAsync();
@@ -125,17 +135,18 @@ public class GitHubProxyService
 
     public async Task<GitHubPullRequestDetail> GetPullRequestDetailAsync(string owner, string repo, int number)
     {
-        using var client = await GetAuthenticatedClientAsync();
+        var ctx = await GetContextAsync();
 
-        var prResponse = await client.GetAsync($"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{number}");
+        using var prReq = CreateRequest(HttpMethod.Get, $"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{number}", ctx.Pat);
+        using var prResponse = await _httpClient.SendAsync(prReq);
         await EnsureSuccessOrThrowAsync(prResponse, $"PR #{number}");
         var prContent = await prResponse.Content.ReadAsStringAsync();
         var prDto = JsonSerializer.Deserialize<GitHubPullRequestDetailDto>(prContent, JsonOptions)
             ?? throw new InvalidOperationException("Failed to deserialize PR detail.");
 
-        // Fetch changed files
-        var filesResponse = await client.GetAsync($"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{number}/files?per_page=100");
         var files = new List<GitHubChangedFile>();
+        using var filesReq = CreateRequest(HttpMethod.Get, $"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{number}/files?per_page=100", ctx.Pat);
+        using var filesResponse = await _httpClient.SendAsync(filesReq);
         if (filesResponse.IsSuccessStatusCode)
         {
             var filesContent = await filesResponse.Content.ReadAsStringAsync();
@@ -143,9 +154,9 @@ public class GitHubProxyService
             files = filesDtos?.Select(f => new GitHubChangedFile(f.Filename, f.Additions, f.Deletions, f.Patch)).ToList() ?? new List<GitHubChangedFile>();
         }
 
-        // Fetch reviews
-        var reviewsResponse = await client.GetAsync($"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{number}/reviews?per_page=100");
         var reviews = new List<GitHubReview>();
+        using var reviewsReq = CreateRequest(HttpMethod.Get, $"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/pulls/{number}/reviews?per_page=100", ctx.Pat);
+        using var reviewsResponse = await _httpClient.SendAsync(reviewsReq);
         if (reviewsResponse.IsSuccessStatusCode)
         {
             var reviewsContent = await reviewsResponse.Content.ReadAsStringAsync();
@@ -153,9 +164,9 @@ public class GitHubProxyService
             reviews = reviewsDtos?.Select(r => new GitHubReview(r.User?.Login ?? "Unknown", r.State)).ToList() ?? new List<GitHubReview>();
         }
 
-        // Fetch check runs (via commits)
-        var checksResponse = await client.GetAsync($"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{prDto.Head.Sha}/check-runs?per_page=100");
         string checksStatus = "Skipped";
+        using var checksReq = CreateRequest(HttpMethod.Get, $"repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}/commits/{prDto.Head.Sha}/check-runs?per_page=100", ctx.Pat);
+        using var checksResponse = await _httpClient.SendAsync(checksReq);
         if (checksResponse.IsSuccessStatusCode)
         {
             var checksContent = await checksResponse.Content.ReadAsStringAsync();
@@ -189,12 +200,11 @@ public class GitHubProxyService
     {
         try
         {
-            using var client = await GetAuthenticatedClientAsync();
-            var response = await client.GetAsync("user");
+            var ctx = await GetContextAsync();
+            using var req = CreateRequest(HttpMethod.Get, "user", ctx.Pat);
+            using var response = await _httpClient.SendAsync(req);
             if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
-            {
                 return (false, "Authentication failed. Check your Personal Access Token.");
-            }
             if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
             {
                 var resetHeader = response.Headers.TryGetValues("X-RateLimit-Reset", out var values) ? values.FirstOrDefault() : null;
@@ -210,9 +220,9 @@ public class GitHubProxyService
             var user = JsonSerializer.Deserialize<GitHubUserDto>(content, JsonOptions);
             return (true, $"Connected as {user?.Login ?? "GitHub user"}.");
         }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("PAT is not configured"))
+        catch (InvalidOperationException ex) when (ex.Message.Contains("PAT is not configured") || ex.Message.Contains("GitHub PAT"))
         {
-            return (false, "GitHub PAT is not configured.");
+            return (false, ex.Message);
         }
         catch (Exception ex)
         {
@@ -226,14 +236,14 @@ public class GitHubProxyService
         if (response.IsSuccessStatusCode) return;
 
         var body = await response.Content.ReadAsStringAsync();
-        throw new HttpRequestException($"GitHub API error ({context}): {(int)response.StatusCode} {response.StatusCode} — {body}");
+        var safe = string.IsNullOrWhiteSpace(body) ? response.StatusCode.ToString() : body;
+        throw new HttpRequestException($"GitHub API error ({context}): {(int)response.StatusCode} {response.StatusCode} — {safe}");
     }
 
     private static string? GetNextPageUrl(HttpResponseMessage response)
     {
         if (!response.Headers.TryGetValues("Link", out var linkValues)) return null;
         var linkHeader = linkValues.FirstOrDefault() ?? "";
-        // Parse "<url>; rel=\"next\"" pattern
         var nextMatch = System.Text.RegularExpressions.Regex.Match(linkHeader, @"<([^>]+)>;\s*rel=""next""");
         return nextMatch.Success ? nextMatch.Groups[1].Value : null;
     }
@@ -256,7 +266,7 @@ public class GitHubProxyService
             new List<GitHubChangedFile>(),
             dto.Comments,
             new List<string>(),
-            "Skipped", // checks loaded lazily
+            "Skipped",
             dto.HtmlUrl,
             dto.Head.Repo?.FullName ?? $"{dto.Head.Repo?.Owner?.Login ?? "unknown"}/{dto.Head.Repo?.Name ?? "unknown"}",
             dto.MergedAt,

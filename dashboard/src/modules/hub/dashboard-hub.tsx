@@ -1,4 +1,4 @@
-import { useMemo } from "react"
+import { useMemo, useRef, useEffect } from "react"
 import { Link } from "react-router-dom"
 import { motion } from "framer-motion"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -7,6 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { SummaryCard } from "./summary-card"
 import { LiveDot } from "@/components/shared/status-badge"
 import { useMockQuery } from "@/hooks/use-mock-query"
+import { useNotifications } from "@/hooks/use-notifications"
 import { staggerContainer, staggerItem } from "@/lib/motion"
 import {
   fetchCases,
@@ -54,6 +55,45 @@ export function DashboardHub() {
   const { data: fetchedEmails } = useMockQuery(fetchEmails, [], { initialData: emails })
   const { data: activities, loading: activityLoading } = useMockQuery(fetchActivities, [], { initialData: initialActivities })
   const { data: statuses, loading: statusLoading } = useMockQuery(fetchConnectionStatuses, [], { initialData: initialStatuses })
+
+  const { pushNotification } = useNotifications()
+  const previousActivityIds = useRef<Set<string>>(new Set())
+  const previousStatuses = useRef<Record<string, string>>({})
+  const initialActivityLoadRef = useRef(true)
+  const initialStatusLoadRef = useRef(true)
+
+  useEffect(() => {
+    if (!activities) return
+    const previousIds = previousActivityIds.current
+    const newActivities = activities.filter((a) => !previousIds.has(a.id))
+    if (!initialActivityLoadRef.current) {
+      for (const activity of newActivities) {
+        pushNotification({
+          type: activity.type === "sync" ? "warning" : "info",
+          message: activity.message,
+        })
+      }
+    }
+    initialActivityLoadRef.current = false
+    previousActivityIds.current = new Set(activities.map((a) => a.id))
+  }, [activities, pushNotification])
+
+  useEffect(() => {
+    if (!statuses) return
+    const previous = previousStatuses.current
+    const changed = statuses.filter((s) => previous[s.id] && previous[s.id] !== s.status)
+    if (!initialStatusLoadRef.current) {
+      for (const status of changed) {
+        const isBad = status.status === "error" || status.status === "slow"
+        pushNotification({
+          type: isBad ? "warning" : "info",
+          message: `${status.name} is now ${status.status}: ${status.message}`,
+        })
+      }
+    }
+    initialStatusLoadRef.current = false
+    previousStatuses.current = Object.fromEntries(statuses.map((s) => [s.id, s.status]))
+  }, [statuses, pushNotification])
 
   const openCases = fetchedCases ? getOpenCaseCount() : "-"
   const openPrs = fetchedPrs ? getOpenPRCount() : "-"

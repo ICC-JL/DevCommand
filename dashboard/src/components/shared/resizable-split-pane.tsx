@@ -15,24 +15,27 @@ export function ResizableSplitPane({
   maxTopPercent?: number
 }) {
   const [topPercent, setTopPercent] = useState(initialTopPercent)
+  const [isDragging, setIsDragging] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
-  const isDragging = useRef(false)
+  const isDraggingRef = useRef(false)
 
   const handleMouseDown = useCallback(() => {
-    isDragging.current = true
+    isDraggingRef.current = true
+    setIsDragging(true)
     document.body.style.cursor = "row-resize"
     document.body.style.userSelect = "none"
   }, [])
 
   const handleMouseUp = useCallback(() => {
-    isDragging.current = false
+    isDraggingRef.current = false
+    setIsDragging(false)
     document.body.style.cursor = ""
     document.body.style.userSelect = ""
   }, [])
 
   const handleMouseMove = useCallback(
     (e: MouseEvent) => {
-      if (!isDragging.current || !containerRef.current) return
+      if (!isDraggingRef.current || !containerRef.current) return
       const rect = containerRef.current.getBoundingClientRect()
       const y = e.clientY - rect.top
       const percent = (y / rect.height) * 100
@@ -43,7 +46,7 @@ export function ResizableSplitPane({
 
   const handleTouchMove = useCallback(
     (e: TouchEvent) => {
-      if (!isDragging.current || !containerRef.current) return
+      if (!isDraggingRef.current || !containerRef.current) return
       const rect = containerRef.current.getBoundingClientRect()
       const y = e.touches[0].clientY - rect.top
       const percent = (y / rect.height) * 100
@@ -53,7 +56,7 @@ export function ResizableSplitPane({
   )
 
   const handleTouchEnd = useCallback(() => {
-    isDragging.current = false
+    isDraggingRef.current = false
     document.body.style.cursor = ""
     document.body.style.userSelect = ""
   }, [])
@@ -86,7 +89,7 @@ export function ResizableSplitPane({
       <div
         className={cn(
           "flex h-2 shrink-0 cursor-row-resize items-center justify-center bg-border hover:bg-primary/30 transition-colors",
-          isDragging.current && "bg-primary/50"
+          isDragging && "bg-primary/50"
         )}
         onMouseDown={handleMouseDown}
         onTouchStart={handleMouseDown}

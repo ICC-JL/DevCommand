@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react"
+import { useState, useMemo, useEffect, useCallback } from "react"
 import { useSearchParams } from "react-router-dom"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -42,6 +42,8 @@ import { Calendar } from "@/components/ui/calendar"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 import { toast } from "sonner"
+import { useNotifications } from "@/hooks/use-notifications"
+import { usePreferences } from "@/hooks/use-preferences"
 
 function formatDate(dateStr: string): string {
   return new Intl.DateTimeFormat("en-US", {
@@ -113,70 +115,100 @@ export function MergedPRsPage() {
   const [repoErrors, setRepoErrors] = useState<string[]>([])
   const [usingFallback, setUsingFallback] = useState(false)
 
+  const { pushNotification } = useNotifications()
+  const { prefs } = usePreferences()
+
+  const load = useCallback(async (showToast = false) => {
+    setLoading(true)
+    setError(null)
+    setRepoErrors([])
+    setUsingFallback(false)
+    try {
+      let previousPRs: GitHubPullRequest[] = []
+      try {
+        const cached = localStorage.getItem("devcommand.merged-prs")
+        if (cached) previousPRs = JSON.parse(cached)
+      } catch { /* ignore */ }
+
+      const repoList = await getGitHubRepos()
+      if (repoList.length === 0) {
+        setError("No GitHub repos found. Check your PAT in Settings.")
+        setUsingFallback(true)
+        return
+      }
+
+      const repoFullNames = repoList.map((r) => `${r.owner}/${r.name}`)
+      setAllRepos(repoFullNames)
+
+      const errors: string[] = []
+      const prArrays: GitHubPullRequest[][] = []
+
+      await Promise.all(
+        repoList.map(async (r) => {
+          try {
+            const prs = await getGitHubMergedPullRequests(r.owner, r.name)
+            prArrays.push(prs)
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : "Unknown error"
+            errors.push(`${r.owner}/${r.name}: ${msg}`)
+          }
+        })
+      )
+
+      if (errors.length > 0) {
+        setRepoErrors(errors)
+      }
+
+      const all = prArrays.flat()
+      const previousIds = new Set(previousPRs.map((p) => `${p.repo}#${p.number}`))
+      const newPRs = all.filter((p) => !previousIds.has(`${p.repo}#${p.number}`))
+      if (newPRs.length > 0 && previousPRs.length > 0 && (prefs?.notificationsNewPr ?? true)) {
+        for (const pr of newPRs) {
+          pushNotification({
+            type: "success",
+            message: `PR merged: #${pr.number} in ${pr.repo}`,
+          })
+        }
+      }
+
+      setAllPRs(all)
+      if (showToast) toast.success("Merged PRs refreshed")
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to load merged PRs"
+      if (msg.includes("401") || msg.includes("PAT is not configured")) {
+        setError("GitHub not configured. Go to Settings → Integrations to add your PAT.")
+      } else if (msg.includes("403") || msg.includes("rate limit")) {
+        setError("GitHub API rate limit exceeded. Try again later.")
+      } else {
+        setError(msg)
+      }
+      try {
+        const cached = localStorage.getItem("devcommand.merged-prs")
+        if (cached) {
+          const parsed = JSON.parse(cached)
+          setAllPRs(parsed)
+        }
+      } catch { /* ignore */ }
+      setUsingFallback(true)
+    } finally {
+      setLoading(false)
+    }
+  }, [prefs, pushNotification])
+
   // Load repos and merged PRs on mount
   useEffect(() => {
-    async function load() {
-      setLoading(true)
-      setError(null)
-      setRepoErrors([])
-      setUsingFallback(false)
-      try {
-        const repoList = await getGitHubRepos()
-        if (repoList.length === 0) {
-          setError("No GitHub repos found. Check your PAT in Settings.")
-          setUsingFallback(true)
-          return
-        }
-
-        const repoFullNames = repoList.map((r) => `${r.owner}/${r.name}`)
-        setAllRepos(repoFullNames)
-
-        const errors: string[] = []
-        const prArrays: GitHubPullRequest[][] = []
-
-        await Promise.all(
-          repoList.map(async (r) => {
-            try {
-              const prs = await getGitHubMergedPullRequests(r.owner, r.name)
-              prArrays.push(prs)
-            } catch (err: unknown) {
-              const msg = err instanceof Error ? err.message : "Unknown error"
-              errors.push(`${r.owner}/${r.name}: ${msg}`)
-            }
-          })
-        )
-
-        if (errors.length > 0) {
-          setRepoErrors(errors)
-        }
-
-        const all = prArrays.flat()
-        setAllPRs(all)
-        localStorage.removeItem("devcommand.merged-prs")
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : "Failed to load merged PRs"
-        if (msg.includes("401") || msg.includes("PAT is not configured")) {
-          setError("GitHub not configured. Go to Settings → Integrations to add your PAT.")
-        } else if (msg.includes("403") || msg.includes("rate limit")) {
-          setError("GitHub API rate limit exceeded. Try again later.")
-        } else {
-          setError(msg)
-        }
-        try {
-          const cached = localStorage.getItem("devcommand.merged-prs")
-          if (cached) {
-            const parsed = JSON.parse(cached)
-            setAllPRs(parsed)
-          }
-        } catch { /* ignore */ }
-        setUsingFallback(true)
-      } finally {
-        setLoading(false)
-      }
-    }
-
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     load()
-  }, [])
+  }, [load])
+
+  // Poll for new merged PRs.
+  useEffect(() => {
+    const intervalMs = (prefs?.refreshPrs ?? 2) * 60 * 1000
+    const id = setInterval(() => {
+      load()
+    }, intervalMs)
+    return () => clearInterval(id)
+  }, [load, prefs?.refreshPrs])
 
   // Save to localStorage when PRs update successfully
   useEffect(() => {
@@ -241,50 +273,8 @@ export function MergedPRsPage() {
   }
 
   const handleRefresh = async () => {
-    setLoading(true)
-    setError(null)
-    setRepoErrors([])
-    setUsingFallback(false)
-    try {
-      const repoList = await getGitHubRepos()
-      if (repoList.length === 0) {
-        setError("No GitHub repos found.")
-        setUsingFallback(true)
-        return
-      }
-
-      const repoFullNames = repoList.map((r) => `${r.owner}/${r.name}`)
-      setAllRepos(repoFullNames)
-
-      const errors: string[] = []
-      const prArrays: GitHubPullRequest[][] = []
-
-      await Promise.all(
-        repoList.map(async (r) => {
-          try {
-            const prs = await getGitHubMergedPullRequests(r.owner, r.name)
-            prArrays.push(prs)
-          } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : "Unknown error"
-            errors.push(`${r.owner}/${r.name}: ${msg}`)
-          }
-        })
-      )
-
-      if (errors.length > 0) {
-        setRepoErrors(errors)
-      }
-
-      const all = prArrays.flat()
-      setAllPRs(all)
-      setRepoPages({})
-      toast.success("Merged PRs refreshed")
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : "Failed to refresh")
-      setUsingFallback(true)
-    } finally {
-      setLoading(false)
-    }
+    await load(true)
+    setRepoPages({})
   }
 
   const filteredAll = useMemo(() => {

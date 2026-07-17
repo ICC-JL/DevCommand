@@ -1,9 +1,19 @@
-import { Search, RefreshCw } from "lucide-react"
+import { Search, RefreshCw, LogOut } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { NotificationDropdown } from "./notification-dropdown"
 import { ThemeToggle } from "./theme-toggle"
 import { LiveDot } from "@/components/shared/status-badge"
 import { useLocation } from "react-router-dom"
+import { useAuth } from "@/hooks/use-auth"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 
 interface TopBarProps {
   onSearchOpen: () => void
@@ -13,6 +23,7 @@ interface TopBarProps {
 
 export function TopBar({ onSearchOpen, onRefresh, refreshing }: TopBarProps) {
   const location = useLocation()
+  const { user, logout } = useAuth()
 
   const titles: Record<string, string> = {
     "/": "Dashboard Hub",
@@ -22,7 +33,25 @@ export function TopBar({ onSearchOpen, onRefresh, refreshing }: TopBarProps) {
     "/ai-review": "AI Code Review",
     "/matrix": "Client Matrix",
     "/emails": "Outlook",
-    "/settings": "Settings"
+    "/pet-companion": "Pet Companion",
+    "/settings": "Settings",
+    "/users": "User Management"
+  }
+
+  const initials = (user?.displayName ?? user?.email ?? "?")
+    .trim()
+    .split(/[\s@._-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase())
+    .join("") || "?"
+
+  const handleLogout = async () => {
+    try {
+      await logout()
+    } catch (err) {
+      console.error("Logout failed:", err)
+    }
   }
 
   return (
@@ -71,6 +100,33 @@ export function TopBar({ onSearchOpen, onRefresh, refreshing }: TopBarProps) {
 
         <NotificationDropdown />
         <ThemeToggle />
+
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <Button variant="ghost" size="icon" className="rounded-full [&_svg]:size-5">
+                <div className="flex size-7 items-center justify-center rounded-full bg-moss/20 text-xs font-bold text-moss">
+                  {initials}
+                </div>
+              </Button>
+            }
+          />
+          <DropdownMenuContent align="end" className="w-52">
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>
+                <div className="flex flex-col">
+                  <span className="text-sm font-medium">{user?.displayName ?? user?.email}</span>
+                  <span className="text-xs text-muted-foreground">{user?.roles.join(", ")}</span>
+                </div>
+              </DropdownMenuLabel>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={handleLogout}>
+              <LogOut className="size-4" />
+              <span>Sign out</span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </header>
   )

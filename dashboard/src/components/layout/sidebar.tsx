@@ -11,26 +11,51 @@ import {
   Bot,
   Grid3X3,
   Mail,
+  MessageCircle,
   Settings,
+  Users,
   Menu,
   X
 } from "lucide-react"
 import { useState } from "react"
+import { useAuth } from "@/hooks/use-auth"
 
-const navItems = [
+interface NavItem {
+  path: string
+  label: string
+  icon: typeof LayoutDashboard
+  shortcut: string
+  roles?: string[] // undefined = all roles
+}
+
+const navItems: NavItem[] = [
   { path: "/", label: "Home", icon: LayoutDashboard, shortcut: "h" },
   { path: "/cases", label: "Cases", icon: Briefcase, shortcut: "c" },
-  { path: "/prs", label: "PRs", icon: GitPullRequest, shortcut: "p" },
+  { path: "/prs", label: "PRs", icon: GitPullRequest, shortcut: "p", roles: ["Lead", "Dev"] },
   { path: "/merged-prs", label: "Merged PRs", icon: GitMerge, shortcut: "g" },
-  { path: "/ai-review", label: "AI Review", icon: Bot, shortcut: "r" },
-  { path: "/matrix", label: "Matrix", icon: Grid3X3, shortcut: "m" },
-  { path: "/emails", label: "Emails", icon: Mail, shortcut: "e" },
+  { path: "/ai-review", label: "AI Review", icon: Bot, shortcut: "r", roles: ["Lead"] },
+  { path: "/matrix", label: "Matrix", icon: Grid3X3, shortcut: "m", roles: ["Lead", "Dev"] },
+  { path: "/emails", label: "Emails", icon: Mail, shortcut: "e", roles: ["Lead", "Dev"] },
+  { path: "/pet-companion", label: "Pet Companion", icon: MessageCircle, shortcut: "t" },
+  { path: "/users", label: "Users", icon: Users, shortcut: "u", roles: ["Lead"] },
   { path: "/settings", label: "Settings", icon: Settings, shortcut: "s" }
 ]
+
+function getInitials(text: string): string {
+  const parts = text.trim().split(/[\s@._-]+/).filter(Boolean)
+  if (parts.length === 0) return "?"
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[1][0]).toUpperCase()
+}
 
 export function Sidebar() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const location = useLocation()
+  const { user } = useAuth()
+
+  const visibleItems = navItems.filter((item) => !item.roles || (user && item.roles.some((r) => user.roles.includes(r))))
+  const roleLabel = user?.roles[0] ?? "User"
+  const displayName = user?.displayName ?? user?.email ?? "User"
 
   const toggleMobile = () => setMobileOpen((o) => !o)
 
@@ -57,12 +82,12 @@ export function Sidebar() {
           </div>
           <div className="flex flex-col">
             <span className="font-heading text-sm font-semibold leading-none text-sidebar-foreground">DevCommand</span>
-            <span className="text-[10px] text-muted-foreground">Lead Dashboard</span>
+            <span className="text-[10px] text-muted-foreground">Developer Dashboard</span>
           </div>
         </div>
 
         <nav className="flex flex-1 flex-col gap-1 overflow-y-auto p-3">
-          {navItems.map((item) => {
+          {visibleItems.map((item) => {
             const isActive = location.pathname === item.path
             return (
               <NavLink
@@ -76,7 +101,6 @@ export function Sidebar() {
                     : "text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
                 )}
               >
-                {/* Active indicator: left-edge accent line */}
                 {isActive && (
                   <motion.span
                     layoutId="nav-active-bar"
@@ -84,7 +108,6 @@ export function Sidebar() {
                     transition={{ duration: 0.2, ease: easeOutQuart }}
                   />
                 )}
-                {/* Subtle active background glow */}
                 {isActive && (
                   <motion.span
                     layoutId="nav-active-bg"
@@ -108,12 +131,12 @@ export function Sidebar() {
           <div className="flex items-center gap-3 rounded-lg bg-secondary/50 px-3 py-2">
             <div className="size-8 rounded-full bg-terracotta/20 p-0.5">
               <div className="flex size-full items-center justify-center rounded-full bg-terracotta text-[10px] font-bold text-terracotta-foreground">
-                JD
+                {getInitials(displayName)}
               </div>
             </div>
             <div className="flex flex-col">
-              <span className="text-sm font-medium text-sidebar-foreground">Lead Dev</span>
-              <span className="text-xs text-muted-foreground">Single User Mode</span>
+              <span className="text-sm font-medium text-sidebar-foreground">{displayName}</span>
+              <span className="text-xs text-muted-foreground">{roleLabel}</span>
             </div>
           </div>
         </div>

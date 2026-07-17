@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react"
 import { useNavigate } from "react-router-dom"
 
-export type RouteKey = "h" | "c" | "p" | "g" | "m" | "e" | "s"
+export type RouteKey = "h" | "c" | "p" | "g" | "m" | "e" | "t" | "s"
 
 export function useKeyboardShortcuts({
   onSearch,
@@ -22,6 +22,7 @@ export function useKeyboardShortcuts({
       g: "/merged-prs",
       m: "/matrix",
       e: "/emails",
+      t: "/pet-companion",
       s: "/settings"
     }
 

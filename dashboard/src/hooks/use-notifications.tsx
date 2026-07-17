@@ -6,6 +6,7 @@ interface NotificationsContextValue {
   unreadCount: number
   markAsRead: (id: string) => void
   markAllAsRead: () => void
+  pushNotification: (notif: Omit<Notification, "id" | "timestamp" | "read">) => void
 }
 
 const NotificationsContext = createContext<NotificationsContextValue | null>(null)
@@ -23,9 +24,16 @@ export function NotificationsProvider({ children }: { children: React.ReactNode 
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
   }, [])
 
+  const pushNotification = useCallback((notif: Omit<Notification, "id" | "timestamp" | "read">) => {
+    setNotifications((prev) => [
+      { ...notif, id: crypto.randomUUID(), timestamp: new Date(), read: false },
+      ...prev,
+    ])
+  }, [])
+
   const value = useMemo(
-    () => ({ notifications, unreadCount, markAsRead, markAllAsRead }),
-    [notifications, unreadCount, markAsRead, markAllAsRead]
+    () => ({ notifications, unreadCount, markAsRead, markAllAsRead, pushNotification }),
+    [notifications, unreadCount, markAsRead, markAllAsRead, pushNotification]
   )
 
   return (

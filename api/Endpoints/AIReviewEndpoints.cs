@@ -2,17 +2,47 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DevCommand.Api.Data;
 using DevCommand.Api.Services;
+using Microsoft.AspNetCore.Identity;
 
 namespace DevCommand.Api.Endpoints;
 
 public static class AIReviewEndpoints
 {
+    private const string DefaultSystemPrompt = """
+        You are a senior code reviewer specializing in Acumatica ERP framework and C# development.
+        Analyze pull request diffs and provide a thorough code review.
+
+        Focus areas for Acumatica/C#:
+        - Acumatica framework patterns (PXGraph, PXCache, PXView, DACs, Graph extensions)
+        - C# best practices, null safety, async/await usage
+        - Performance: database query efficiency, N+1 issues, unnecessary round-trips
+        - Security: SQL injection risks, authorization checks, sensitive data handling
+        - Maintainability: code clarity, proper exception handling, logging
+        - API contract stability for ERP integrations
+
+        Return your review in this exact JSON format:
+        {
+          "summary": "1-2 sentence overall assessment",
+          "critical": ["list of critical blockers"],
+          "major": ["list of significant issues"],
+          "minor": ["list of minor suggestions"]
+        }
+
+        If you cannot return valid JSON, return plain text and the caller will display it as a summary.
+        """;
+
     public static IEndpointRouteBuilder MapAIReviewEndpoints(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/api/ai-review");
+        var group = app.MapGroup("/api/ai-review").RequireAuthorization("Lead");
 
-        group.MapPost("/", async (ReviewRequest req, SettingsService settingsSvc) =>
+        group.MapPost("/", async (
+            ReviewRequest req,
+            GlobalSettingsService settingsSvc,
+            ICurrentUserService current,
+            UserManager<ApplicationUser> userManager,
+            AppDbContext db) =>
         {
             var settings = await settingsSvc.GetAsync();
             var endpoint = settings?.KimiEndpoint ?? "https://api.kimi.com/coding/v1";
@@ -20,12 +50,9 @@ public static class AIReviewEndpoints
             var model = settings?.KimiModel ?? "kimi-for-coding";
 
             if (string.IsNullOrWhiteSpace(apiKey))
-                return Results.Ok(new ReviewResponse { Error = "Kimi API key is not configured. Go to Settings → AI." });
+                return Results.Ok(new ReviewResponse { Error = "Kimi API key is not configured. Ask a Lead to configure it in Settings → AI." });
 
-            // Build system prompt with Acumatica ERP + C# context + repo rules
-            var systemPrompt = BuildSystemPrompt(req.Rules);
-
-            // Build user content with PR metadata + diffs
+            var systemPrompt = BuildSystemPrompt(settings?.AiSystemPrompt, req.Rules);
             var userContent = BuildUserContent(req);
 
             var body = new
@@ -68,9 +95,11 @@ public static class AIReviewEndpoints
                 var usage = doc.RootElement.TryGetProperty("usage", out var u) ? u : default;
                 var tokensUsed = usage.ValueKind != JsonValueKind.Undefined && usage.TryGetProperty("total_tokens", out var t) ? t.GetInt32() : 0;
 
-                // Try to parse as JSON first, fallback to raw text (Option A)
                 var parsed = TryParseReviewJson(messageContent);
                 parsed.TokensUsed = tokensUsed;
+
+                await RecordUsageAsync(db, current, userManager, model, tokensUsed, req);
+
                 return Results.Ok(parsed);
             }
             catch (TimeoutException)
@@ -86,29 +115,29 @@ public static class AIReviewEndpoints
         return app;
     }
 
-    private static string BuildSystemPrompt(string? rules)
+    private static async Task RecordUsageAsync(AppDbContext db, ICurrentUserService current, UserManager<ApplicationUser> userManager, string model, int tokensUsed, ReviewRequest req)
+    {
+        var userId = current.UserId;
+        if (string.IsNullOrEmpty(userId)) return;
+
+        var user = await userManager.FindByIdAsync(userId);
+        db.AiUsage.Add(new AiUsage
+        {
+            UserId = userId,
+            Provider = "kimi",
+            Model = model,
+            TokensUsed = tokensUsed,
+            RepoName = req.Repo,
+            PrNumber = req.PrNumber,
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static string BuildSystemPrompt(string? configuredPrompt, string? rules)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("You are a senior code reviewer specializing in Acumatica ERP framework and C# development.");
-        sb.AppendLine("Analyze pull request diffs and provide a thorough code review.");
-        sb.AppendLine();
-        sb.AppendLine("Focus areas for Acumatica/C#:");
-        sb.AppendLine("- Acumatica framework patterns (PXGraph, PXCache, PXView, DACs, Graph extensions)");
-        sb.AppendLine("- C# best practices, null safety, async/await usage");
-        sb.AppendLine("- Performance: database query efficiency, N+1 issues, unnecessary round-trips");
-        sb.AppendLine("- Security: SQL injection risks, authorization checks, sensitive data handling");
-        sb.AppendLine("- Maintainability: code clarity, proper exception handling, logging");
-        sb.AppendLine("- API contract stability for ERP integrations");
-        sb.AppendLine();
-        sb.AppendLine("Return your review in this exact JSON format:");
-        sb.AppendLine("{");
-        sb.AppendLine("  \"summary\": \"1-2 sentence overall assessment\",");
-        sb.AppendLine("  \"critical\": [\"list of critical blockers\"],");
-        sb.AppendLine("  \"major\": [\"list of significant issues\"],");
-        sb.AppendLine("  \"minor\": [\"list of minor suggestions\"]");
-        sb.AppendLine("}");
-        sb.AppendLine();
-        sb.AppendLine("If you cannot return valid JSON, return plain text and the caller will display it as a summary.");
+        sb.AppendLine(string.IsNullOrWhiteSpace(configuredPrompt) ? DefaultSystemPrompt : configuredPrompt);
         sb.AppendLine();
 
         if (!string.IsNullOrWhiteSpace(rules))
@@ -158,7 +187,6 @@ public static class AIReviewEndpoints
 
     private static ReviewResponse TryParseReviewJson(string content)
     {
-        // Try to extract JSON from markdown code blocks
         var jsonText = content;
         if (content.Contains("```json"))
         {
@@ -190,7 +218,6 @@ public static class AIReviewEndpoints
         }
         catch
         {
-            // Fallback: return raw text as summary (Option A)
             return new ReviewResponse
             {
                 Summary = content.Trim(),

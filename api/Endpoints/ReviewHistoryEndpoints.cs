@@ -1,4 +1,6 @@
 using DevCommand.Api.Data;
+using DevCommand.Api.Services;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
 namespace DevCommand.Api.Endpoints;
@@ -7,7 +9,7 @@ public static class ReviewHistoryEndpoints
 {
     public static IEndpointRouteBuilder MapReviewHistoryEndpoints(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/api/review-history");
+        var group = app.MapGroup("/api/review-history").RequireAuthorization();
 
         group.MapGet("/", async (AppDbContext db) =>
         {
@@ -18,10 +20,18 @@ public static class ReviewHistoryEndpoints
             return Results.Ok(rows);
         });
 
-        group.MapPost("/", async (CreateReviewHistoryDto dto, AppDbContext db) =>
+        group.MapPost("/", async (
+            CreateReviewHistoryDto dto,
+            AppDbContext db,
+            ICurrentUserService current,
+            UserManager<ApplicationUser> userManager) =>
         {
+            var userId = current.UserId ?? "";
+            var user = await userManager.FindByIdAsync(userId);
             var entity = new ReviewHistory
             {
+                UserId = userId,
+                ReviewedBy = user?.DisplayName ?? user?.UserName ?? user?.Email ?? "Unknown",
                 PrNumber = dto.PrNumber,
                 RepoName = dto.RepoName,
                 PrTitle = dto.PrTitle,
@@ -38,7 +48,7 @@ public static class ReviewHistoryEndpoints
             db.ReviewHistory.Add(entity);
             await db.SaveChangesAsync();
             return Results.Ok(MapToDto(entity));
-        });
+        }).RequireAuthorization("DevOrLead");
 
         group.MapDelete("/{id:int}", async (int id, AppDbContext db) =>
         {
@@ -47,13 +57,13 @@ public static class ReviewHistoryEndpoints
             db.ReviewHistory.Remove(entity);
             await db.SaveChangesAsync();
             return Results.Ok(new { deleted = true });
-        });
+        }).RequireAuthorization("Lead");
 
         group.MapDelete("/", async (AppDbContext db) =>
         {
             await db.ReviewHistory.ExecuteDeleteAsync();
             return Results.Ok(new { deleted = true });
-        });
+        }).RequireAuthorization("Lead");
 
         return app;
     }
@@ -61,6 +71,8 @@ public static class ReviewHistoryEndpoints
     private static ReviewHistoryDto MapToDto(ReviewHistory r) => new()
     {
         Id = r.Id,
+        UserId = r.UserId,
+        ReviewedBy = r.ReviewedBy,
         PrNumber = r.PrNumber,
         RepoName = r.RepoName,
         PrTitle = r.PrTitle,
@@ -79,6 +91,8 @@ public static class ReviewHistoryEndpoints
 public class ReviewHistoryDto
 {
     public int Id { get; set; }
+    public string UserId { get; set; } = "";
+    public string ReviewedBy { get; set; } = "";
     public int PrNumber { get; set; }
     public string RepoName { get; set; } = "";
     public string PrTitle { get; set; } = "";

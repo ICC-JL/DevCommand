@@ -7,7 +7,7 @@ public static class GitHubEndpoints
 {
     public static IEndpointRouteBuilder MapGitHubEndpoints(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/api/github");
+        var group = app.MapGroup("/api/github").RequireAuthorization();
 
         group.MapGet("/repos", async (GitHubProxyService github) =>
         {

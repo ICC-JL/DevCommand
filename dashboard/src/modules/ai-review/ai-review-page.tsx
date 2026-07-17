@@ -22,7 +22,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
-import { getSettings, type SettingsDto } from "@/lib/api-client"
+import { getGlobalSettings, type GlobalSettingsDto } from "@/lib/api-client"
 import { getGitHubRepos, getGitHubPullRequests, getGitHubPullRequestDetail, type GitHubPullRequest } from "@/lib/api-client"
 import { reviewPullRequest, type ReviewPullRequestResult } from "@/lib/api-client"
 import { getBackendReviewHistory, createBackendReview, deleteBackendReview } from "@/lib/api-client"
@@ -35,6 +35,7 @@ import { StatusBadge } from "@/components/shared/status-badge"
 import { Sparkles, Inbox, CheckCircle2, Loader2, Download, Search, X, ChevronDown, ChevronUp } from "lucide-react"
 import { toast } from "sonner"
 import { cn } from "@/lib/utils"
+import { useNotifications } from "@/hooks/use-notifications"
 
 interface QueueItem {
   prId: string
@@ -55,7 +56,7 @@ export function AIReviewPage() {
   const initialPrParam = searchParams.get("pr")
   const initialBulkParam = searchParams.get("bulk")
 
-  const [settings, setSettings] = useState<SettingsDto | null>(null)
+  const [settings, setSettings] = useState<GlobalSettingsDto | null>(null)
   const [prs, setPRs] = useState<GitHubPullRequest[]>([])
   const [prsLoading, setPrsLoading] = useState(true)
   const [selectedPRs, setSelectedPRs] = useState<Set<string>>(new Set())
@@ -74,10 +75,13 @@ export function AIReviewPage() {
 
   const doneTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
   const viewedReviews = useRef<Set<number>>(new Set())
+  const previousHistoryIds = useRef<Set<number>>(new Set())
+  const historyInitialLoadRef = useRef(true)
+  const { pushNotification } = useNotifications()
 
   // Load settings
   useEffect(() => {
-    getSettings().then(setSettings).catch(() => {})
+    getGlobalSettings().then(setSettings).catch(() => {})
   }, [])
 
   // Load real PRs
@@ -107,6 +111,7 @@ export function AIReviewPage() {
     try {
       // Try backend first
       const backendRows = await getBackendReviewHistory()
+      let next: ReviewRecord[] = []
       if (backendRows.length > 0) {
         // Backend is source of truth
         const merged = backendRows.map((r) => ({
@@ -124,23 +129,62 @@ export function AIReviewPage() {
           full_result: r.fullResult ?? "",
           created_at: r.createdAt
         }))
-        setHistory(merged as unknown as ReviewRecord[])
+        next = merged as unknown as ReviewRecord[]
       } else {
         // Fallback to local SQLite
-        setHistory(await getAllReviews())
+        next = await getAllReviews()
       }
+
+      const previousIds = previousHistoryIds.current
+      const newReviews = next.filter((r) => !previousIds.has(r.id))
+      if (!historyInitialLoadRef.current) {
+        for (const r of newReviews) {
+          pushNotification({
+            type: "success",
+            message: `AI review finished for #${r.pr_number} in ${r.repo_name}`,
+          })
+        }
+      }
+      historyInitialLoadRef.current = false
+      previousHistoryIds.current = new Set(next.map((r) => r.id))
+      setHistory(next)
     } catch {
-      setHistory(await getAllReviews().catch(() => []))
+      const fallback = await getAllReviews().catch(() => [])
+      const previousIds = previousHistoryIds.current
+      const newReviews = fallback.filter((r) => !previousIds.has(r.id))
+      if (!historyInitialLoadRef.current) {
+        for (const r of newReviews) {
+          pushNotification({
+            type: "success",
+            message: `AI review finished for #${r.pr_number} in ${r.repo_name}`,
+          })
+        }
+      }
+      historyInitialLoadRef.current = false
+      previousHistoryIds.current = new Set(fallback.map((r) => r.id))
+      setHistory(fallback)
     } finally {
       setHistoryLoading(false)
     }
-  }, [])
+  }, [pushNotification])
 
-  useEffect(() => { loadHistory() }, [loadHistory])
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    loadHistory()
+  }, [loadHistory])
+
+  // Poll review history so the pet can react to reviews run elsewhere.
+  useEffect(() => {
+    const id = setInterval(() => {
+      loadHistory()
+    }, 2 * 60 * 1000)
+    return () => clearInterval(id)
+  }, [loadHistory])
 
   // Auto-load repo rules
   useEffect(() => {
     const firstId = Array.from(selectedPRs)[0]
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!firstId) { setCustomPrompt(""); return }
     const pr = prs.find((p) => `${p.repo}#${p.number}` === firstId)
     if (!pr?.repo) { setCustomPrompt(""); return }
@@ -228,19 +272,29 @@ export function AIReviewPage() {
           diffPatches,
           rules: customPrompt || undefined
         })
-      } catch (err: any) {
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : "Failed to call review API"
         reviewResult = {
           summary: "",
           critical: [],
-          major: ["Review API call failed: " + (err.message || "Unknown error")],
+          major: ["Review API call failed: " + msg],
           minor: [],
           tokensUsed: 0,
-          error: err.message || "Failed to call review API"
+          error: msg
         }
       }
 
       if (reviewResult.error) {
         toast.error(`Review failed for #${pr.number}: ${reviewResult.error}`)
+        pushNotification({
+          type: "error",
+          message: `AI review failed for #${pr.number} in ${pr.repo}: ${reviewResult.error}`,
+        })
+      } else {
+        pushNotification({
+          type: "success",
+          message: `AI review completed for #${pr.number} in ${pr.repo}`,
+        })
       }
 
       // Done
@@ -261,8 +315,8 @@ export function AIReviewPage() {
           tokens_used: reviewResult.tokensUsed,
           full_result: ""
         })
-      } catch (err: any) {
-        console.error("Failed to save review to local history:", err?.message || err)
+      } catch (err: unknown) {
+        console.error("Failed to save review to local history:", err instanceof Error ? err.message : err)
       }
 
       // Save to backend (source of truth)
@@ -280,8 +334,10 @@ export function AIReviewPage() {
           tokensUsed: reviewResult.tokensUsed,
           fullResult: ""
         })
-      } catch (err: any) {
-        console.error("Failed to save review to backend:", err?.message || err)
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err)
+        console.error("Failed to save review to backend:", msg)
+        toast.warning("Review saved locally only — backend save failed: " + msg)
       }
 
       // Linger for 2.5s then remove from queue

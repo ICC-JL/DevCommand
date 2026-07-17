@@ -1,38 +1,61 @@
 using DevCommand.Api.Data;
 using DevCommand.Api.Endpoints;
 using DevCommand.Api.Services;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Read database configuration
-var dbPath = builder.Configuration["Database:DbPath"] ?? "App_Data/devcommand.db";
-var keyFilePath = builder.Configuration["Database:KeyFilePath"] ?? "C:\\DevCommand\\secrets\\db.key";
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is not configured.");
 
-// Ensure App_Data directory exists
-var dbFullPath = Path.Combine(builder.Environment.ContentRootPath, dbPath);
-var dbDir = Path.GetDirectoryName(dbFullPath);
-if (!string.IsNullOrEmpty(dbDir) && !Directory.Exists(dbDir))
-{
-    Directory.CreateDirectory(dbDir);
-}
-
-// Register services
-builder.Services.AddSingleton<EncryptionService>(new EncryptionService(keyFilePath));
-builder.Services.AddScoped<SettingsService>();
-builder.Services.AddScoped<GitHubProxyService>();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
+builder.Services.AddScoped<GlobalSettingsService>();
+builder.Services.AddScoped<UserSettingsService>();
+builder.Services.AddScoped<UserIntegrationsService>();
 builder.Services.AddHttpClient<GitHubProxyService>();
 
-// Register EF Core with encrypted SQLite
-builder.Services.AddDbContext<AppDbContext>((serviceProvider, options) =>
+builder.Services.AddDbContext<AppDbContext>(options => options.UseSqlServer(connectionString));
+
+builder.Services
+    .AddIdentity<ApplicationUser, IdentityRole>(options =>
+    {
+        options.Password.RequireDigit = true;
+        options.Password.RequiredLength = 8;
+        options.Password.RequireNonAlphanumeric = false;
+        options.Password.RequireUppercase = true;
+        options.User.RequireUniqueEmail = true;
+        options.Lockout.AllowedForNewUsers = false;
+    })
+    .AddEntityFrameworkStores<AppDbContext>()
+    .AddDefaultTokenProviders();
+
+builder.Services.ConfigureApplicationCookie(options =>
 {
-    var encryptionService = serviceProvider.GetRequiredService<EncryptionService>();
-    var key = encryptionService.GetKey();
-    var connectionString = $"Data Source={dbFullPath};Password={key};";
-    options.UseSqlite(connectionString);
+    options.Cookie.Name = "devcommand.auth";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    options.ExpireTimeSpan = TimeSpan.FromDays(7);
+    options.SlidingExpiration = true;
+    options.Events.OnRedirectToLogin = ctx =>
+    {
+        ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return Task.CompletedTask;
+    };
+    options.Events.OnRedirectToAccessDenied = ctx =>
+    {
+        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return Task.CompletedTask;
+    };
 });
 
-// CORS for local development
+builder.Services.AddAuthorizationBuilder()
+    .AddPolicy("Authenticated", p => p.RequireAuthenticatedUser())
+    .AddPolicy("Lead", p => p.RequireRole("Lead"))
+    .AddPolicy("DevOrLead", p => p.RequireRole("Dev", "Lead"));
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("Dev", policy =>
@@ -45,15 +68,21 @@ builder.Services.AddCors(options =>
 
 var app = builder.Build();
 
-// Ensure database is created and seeded
-using (var scope = app.Services.CreateScope())
+try
 {
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    var settingsService = scope.ServiceProvider.GetRequiredService<SettingsService>();
-    DatabaseInit.EnsureCreated(db, settingsService);
+    await AlwaysEncryptedProvisioner.EnsureKeysAsync(connectionString, app.Logger);
+}
+catch (Exception ex)
+{
+    app.Logger.LogError(ex, "Failed to provision Always Encrypted keys.");
+    throw;
 }
 
-// Middleware
+using (var scope = app.Services.CreateScope())
+{
+    await DatabaseInitializer.InitializeAsync(scope.ServiceProvider);
+}
+
 if (app.Environment.IsDevelopment())
 {
     app.UseCors("Dev");
@@ -61,15 +90,18 @@ if (app.Environment.IsDevelopment())
 
 app.UseStaticFiles();
 app.UseRouting();
+app.UseAuthentication();
+app.UseAuthorization();
 
-// Map API endpoints
 app.MapHealthEndpoints();
+app.MapAuthEndpoints();
 app.MapSettingsEndpoints();
+app.MapUserEndpoints();
 app.MapGitHubEndpoints();
 app.MapAIReviewEndpoints();
 app.MapReviewHistoryEndpoints();
+app.MapPetChatEndpoints();
 
-// SPA fallback for non-API routes
 app.MapFallbackToFile("index.html");
 
 app.Run();

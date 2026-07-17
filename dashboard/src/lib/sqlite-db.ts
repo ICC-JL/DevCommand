@@ -94,6 +94,10 @@ async function createSchema(database: Database) {
   // Migrate review_history: add missing columns if old schema
   migrateReviewHistory(database)
 
+  // Clean up corrupt rows inserted when statement bindings were dropped
+  // (old exec() ran the INSERT a second time with cleared bindings, producing all-NULL rows)
+  database.run("DELETE FROM review_history WHERE pr_number IS NULL")
+
   // Seed default global fallback if absent
   const stmt = database.prepare("SELECT COUNT(*) as cnt FROM repo_rules WHERE is_default = 1")
   stmt.step()
@@ -109,14 +113,14 @@ async function createSchema(database: Database) {
 
   // Seed Acumatica reviewer for ISV-CASHFUND-MANAGEMENT if absent
   const seedStmt = database.prepare("SELECT COUNT(*) as cnt FROM repo_rules WHERE repo_name = ?")
-  seedStmt.run(["ISV-CASHFUND-MANAGEMENT"])
+  seedStmt.bind(["ISV-CASHFUND-MANAGEMENT"])
   seedStmt.step()
   const hasSeed = seedStmt.getAsObject().cnt as number
   seedStmt.free()
 
   if (!hasSeed) {
     database.run(
-      `INSERT INTO repo_rules (repo_name, label, rules, is_default) VALUES (?, ?, ?, ?)`,
+      `INSERT OR IGNORE INTO repo_rules (repo_name, label, rules, is_default) VALUES (?, ?, ?, ?)`,
       ["ISV-CASHFUND-MANAGEMENT", "Acumatica CFM Reviewer", SEED_ACUMATICA_REVIEWER, 0]
     )
   }
@@ -143,19 +147,25 @@ async function initDatabase(): Promise<Database> {
   if (initPromise) return initPromise
 
   initPromise = (async () => {
-    const SQL = await initSqlJs({ locateFile: () => `/sql-wasm.wasm` })
+    try {
+      const SQL = await initSqlJs({ locateFile: () => `/sql-wasm.wasm` })
 
-    const saved = await loadDbFromIndexedDB()
-    if (saved) {
-      db = new SQL.Database(saved)
-    } else {
-      db = new SQL.Database()
+      const saved = await loadDbFromIndexedDB()
+      if (saved) {
+        db = new SQL.Database(saved)
+      } else {
+        db = new SQL.Database()
+      }
+
+      await createSchema(db)
+      await persist()
+
+      return db
+    } catch (err) {
+      db = null
+      initPromise = null
+      throw err
     }
-
-    await createSchema(db)
-    await persist()
-
-    return db
   })()
 
   return initPromise
@@ -175,7 +185,7 @@ export function exec(sql: string, params?: (string | number | null)[]) {
   if (!db) throw new Error("DB not initialized")
   if (params && params.length > 0) {
     const stmt = db.prepare(sql)
-    stmt.run(params)
+    stmt.bind(params)
     const rows: Record<string, unknown>[] = []
     while (stmt.step()) {
       rows.push(stmt.getAsObject())

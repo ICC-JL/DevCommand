@@ -20,13 +20,13 @@ export default defineConfig([
     },
   },
   {
-    files: ['src/components/ui/**/*', 'src/hooks/use-notifications.tsx'],
+    files: ['src/components/ui/**/*', 'src/hooks/use-notifications.tsx', 'src/hooks/use-auth.tsx'],
     rules: {
       'react-refresh/only-export-components': 'off',
     },
   },
   {
-    files: ['src/hooks/use-mock-query.ts'],
+    files: ['src/hooks/use-mock-query.ts', 'src/hooks/use-auth.tsx'],
     rules: {
       'react-hooks/set-state-in-effect': 'off',
     },

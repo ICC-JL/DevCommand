@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from "react"
+import { useState, useMemo, useEffect, useCallback } from "react"
 import { useSearchParams, useNavigate } from "react-router-dom"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -49,6 +49,8 @@ import { EmptyState } from "@/components/shared/empty-state"
 import { getGitHubRepos, getGitHubPullRequests, getGitHubPullRequestDetail, type GitHubPullRequest, type GitHubPullRequestDetail } from "@/lib/api-client"
 import { getAgingColor, formatRelative } from "@/lib/mock-api"
 import { GitPullRequest, ExternalLink, MessageSquare, Users, Inbox, AlertCircle, FileCode, Sparkles, CheckSquare, Square } from "lucide-react"
+import { useNotifications } from "@/hooks/use-notifications"
+import { usePreferences } from "@/hooks/use-preferences"
 import { DiffContent } from "@/components/shared/diff-content"
 import { ResizableSplitPane } from "@/components/shared/resizable-split-pane"
 import { cn } from "@/lib/utils"
@@ -127,55 +129,82 @@ export function PRsPage() {
   const [selectedFile, setSelectedFile] = useState<{ name: string; patch?: string; additions: number; deletions: number } | null>(null)
 
   const navigate = useNavigate()
+  const { pushNotification } = useNotifications()
+  const { prefs } = usePreferences()
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    setUsingFallback(false)
+    try {
+      // Read previous snapshot before fetching so we can detect new PRs.
+      let previousPRs: GitHubPullRequest[] = []
+      try {
+        const cached = localStorage.getItem("devcommand.prs")
+        if (cached) previousPRs = JSON.parse(cached)
+      } catch { /* ignore */ }
+
+      const repoList = await getGitHubRepos()
+      if (repoList.length === 0) {
+        setError("No GitHub repos found. Check your PAT in Settings.")
+        setUsingFallback(true)
+        return
+      }
+
+      const prPromises = repoList.map((r) =>
+        getGitHubPullRequests(r.owner, r.name).catch(() => [])
+      )
+      const prArrays = await Promise.all(prPromises)
+      const all = prArrays.flat()
+
+      const previousIds = new Set(previousPRs.map((p) => `${p.repo}#${p.number}`))
+      const newPRs = all.filter((p) => !previousIds.has(`${p.repo}#${p.number}`))
+      if (newPRs.length > 0 && previousPRs.length > 0 && (prefs?.notificationsNewPr ?? true)) {
+        for (const pr of newPRs) {
+          pushNotification({
+            type: "info",
+            message: `New PR opened: #${pr.number} in ${pr.repo}`,
+          })
+        }
+      }
+
+      setAllPRs(all)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Failed to load PRs"
+      if (msg.includes("401") || msg.includes("PAT is not configured")) {
+        setError("GitHub not configured. Go to Settings → Integrations to add your PAT.")
+      } else if (msg.includes("403") || msg.includes("rate limit")) {
+        setError("GitHub API rate limit exceeded. Try again later.")
+      } else {
+        setError(msg)
+      }
+      try {
+        const cached = localStorage.getItem("devcommand.prs")
+        if (cached) {
+          const parsed = JSON.parse(cached)
+          setAllPRs(parsed)
+        }
+      } catch { /* ignore */ }
+      setUsingFallback(true)
+    } finally {
+      setLoading(false)
+    }
+  }, [prefs, pushNotification])
 
   // Load repos and PRs on mount
   useEffect(() => {
-    async function load() {
-      setLoading(true)
-      setError(null)
-      setUsingFallback(false)
-      try {
-        // Try real data
-        const repoList = await getGitHubRepos()
-        if (repoList.length === 0) {
-          setError("No GitHub repos found. Check your PAT in Settings.")
-          setUsingFallback(true)
-          return
-        }
-
-        const prPromises = repoList.map((r) =>
-          getGitHubPullRequests(r.owner, r.name).catch(() => [])
-        )
-        const prArrays = await Promise.all(prPromises)
-        const all = prArrays.flat()
-        setAllPRs(all)
-        // Clear stale mock cache now that we have real data
-        localStorage.removeItem("devcommand.prs")
-      } catch (err: any) {
-        const msg = err.message || "Failed to load PRs"
-        if (msg.includes("401") || msg.includes("PAT is not configured")) {
-          setError("GitHub not configured. Go to Settings → Integrations to add your PAT.")
-        } else if (msg.includes("403") || msg.includes("rate limit")) {
-          setError("GitHub API rate limit exceeded. Try again later.")
-        } else {
-          setError(msg)
-        }
-        // Only fall back to cache if the API call actually failed
-        try {
-          const cached = localStorage.getItem("devcommand.prs")
-          if (cached) {
-            const parsed = JSON.parse(cached)
-            setAllPRs(parsed)
-          }
-        } catch { /* ignore */ }
-        setUsingFallback(true)
-      } finally {
-        setLoading(false)
-      }
-    }
-
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     load()
-  }, [])
+  }, [load])
+
+  // Poll for new PRs based on user preference.
+  useEffect(() => {
+    const intervalMs = (prefs?.refreshPrs ?? 2) * 60 * 1000
+    const id = setInterval(() => {
+      load()
+    }, intervalMs)
+    return () => clearInterval(id)
+  }, [load, prefs?.refreshPrs])
 
   // Save to localStorage when PRs update successfully
   useEffect(() => {
@@ -187,6 +216,7 @@ export function PRsPage() {
   // Lazy load detail when selected
   useEffect(() => {
     if (!selectedId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setSelectedDetail(null)
       setSelectedFile(null)
       return
@@ -201,8 +231,8 @@ export function PRsPage() {
         const [owner, repo] = pr.repo.split("/")
         const detail = await getGitHubPullRequestDetail(owner, repo, pr.number)
         setSelectedDetail(detail)
-      } catch (err: any) {
-        toast.error("Failed to load PR detail: " + (err.message || "Unknown error"))
+      } catch (err: unknown) {
+        toast.error("Failed to load PR detail: " + (err instanceof Error ? err.message : "Unknown error"))
         // Use list-level data as fallback
         setSelectedDetail({
           number: pr.number,
